@@ -2,6 +2,7 @@
 
 from django import forms
 from django.db.models import Q
+from django.utils import timezone
 
 from .models import Question, Section
 
@@ -12,23 +13,25 @@ class QuestionFilterForm(forms.Form):
     """Validate question-list filters supplied through GET parameters."""
 
     date = forms.DateField(
-        required=False,
+        required=False, # поле не обязательно к заполнению
         label="Дата вопроса",
         error_messages={"invalid": "Укажите корректную дату."},
         widget=forms.DateInput(
             attrs={
                 "type": "date",
-                "class": "form-control",
+                "class": "form-control", # css-класс для оформления
                 "id": "question-date",
             }
         ),
     )
+
     section = forms.ModelChoiceField(
+        # только активные, атсортированные по имени (из бд)
         queryset=Section.objects.filter(is_active=True).order_by("name"),
         required=False,
         label="Раздел",
         empty_label="Все разделы",
-        to_field_name="name",
+        to_field_name="name", # вывод имени вместо id раздела
         widget=forms.Select(
             attrs={"class": "form-select", "id": "question-section"}
         ),
@@ -40,13 +43,15 @@ class QuestionFilterForm(forms.Form):
             attrs={"class": "form-control", "id": "question-author"}
         ),
     )
+    # текстовое поле для поиска
     q = forms.CharField(
         required=False,
-        label="Поиск",
+        label="Поиск по FAQ",
         widget=forms.TextInput(
             attrs={"class": "form-control", "id": "question-search"}
         ),
     )
+    # поле сортировки с вариантами
     sort = forms.ChoiceField(
         required=False,
         label="Сортировка",
@@ -62,10 +67,10 @@ class QuestionFilterForm(forms.Form):
     )
 
 
-class QuestionContentForm(forms.ModelForm):
-    """Validate the editable content shared by create and edit forms."""
+class QuestionContentForm(forms.ModelForm): # связана с моделью question, часть полей и ограничений берется из модели
+    """Валидация редактируемого содержимого, которое используется формами создания и редактирования"""
 
-    section = forms.ModelChoiceField(
+    section = forms.ModelChoiceField( # обязательное по умолчанию
         queryset=Section.objects.none(),
         label="Раздел",
         empty_label="Выберите раздел",
@@ -77,17 +82,19 @@ class QuestionContentForm(forms.ModelForm):
 
     class Meta:
         model = Question
-        fields = ("section", "title", "text", "image")
+        fields = ("section", "title", "text", "image", "close_at") # image
         labels = {
             "title": "Заголовок",
             "text": "Текст вопроса",
             "image": "Изображение к вопросу",
+            "close_at": "Дата автоматического закрытия",
         }
         widgets = {
             "title": forms.TextInput(
                 attrs={
-                    "class": "form-control",
-                    "id": "question-title",
+                    "class": "form-control", # css класс (bootstrap) для оформления поля
+                    "id": "question-title", # назначение id
+                    # "placeholder": "Введите заголовок",
                 }
             ),
             "text": forms.Textarea(
@@ -100,6 +107,13 @@ class QuestionContentForm(forms.ModelForm):
             "image": forms.ClearableFileInput(
                 attrs={"class": "form-control"}
             ),
+            "close_at": forms.DateInput(
+                attrs={
+                    "type": "date",
+                    "class": "form-control",
+                    "id": "question-close-at",
+                }
+            ),
         }
 
     def __init__(self, *args, **kwargs):
@@ -111,6 +125,7 @@ class QuestionContentForm(forms.ModelForm):
             )
         self.fields["section"].queryset = sections.order_by("name")
 
+    # дополнительные проверки формы
     def clean_title(self):
         title = self.cleaned_data["title"].strip()
         if len(title) < 5:
@@ -127,13 +142,23 @@ class QuestionContentForm(forms.ModelForm):
             )
         return image
 
+    def clean_close_at(self):
+        close_at = self.cleaned_data["close_at"]
+        if close_at < timezone.localdate():
+            raise forms.ValidationError(
+                "Дата автоматического закрытия не может быть в прошлом."
+            )
+        return close_at
+
 
 class QuestionCreateForm(QuestionContentForm):
-    """Validate and save the fields users may set when creating a question."""
+    """Валидация и сохранение полей, которые пользователи могут заполнить при создании вопроса"""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # добавление поля автора в форму создания вопроса
         self.fields["author"] = forms.CharField(
+            required=True,
             label="Ваше имя",
             max_length=80,
             widget=forms.TextInput(
@@ -147,4 +172,17 @@ class QuestionCreateForm(QuestionContentForm):
 
 
 class QuestionUpdateForm(QuestionContentForm):
-    """Edit question content without changing its author or status."""
+    """Edit question content and status without changing its author."""
+
+    class Meta(QuestionContentForm.Meta):
+        fields = QuestionContentForm.Meta.fields + ("status",)
+        labels = {
+            **QuestionContentForm.Meta.labels,
+            "status": "Статус вопроса",
+        }
+        widgets = {
+            **QuestionContentForm.Meta.widgets,
+            "status": forms.Select(
+                attrs={"class": "form-select", "id": "question-status"}
+            ),
+        }

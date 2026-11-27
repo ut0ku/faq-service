@@ -1,9 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}Вопросы — FAQ Service{% endblock %}
-
 {% block content %}
 <h1 class="mb-4">Вопросы и ответы</h1>
+<p class="text-body-secondary">{{ page_description }}</p>
 <p class="mb-4">
     <a class="btn btn-primary" href="{% url 'faq:create' %}">
         Задать вопрос

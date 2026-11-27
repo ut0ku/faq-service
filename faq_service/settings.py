@@ -28,6 +28,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "faq_web.middleware.CloseExpiredQuestionsMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 

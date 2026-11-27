@@ -1,12 +1,26 @@
 """Django ORM-модели сервиса вопросов и ответов."""
 
+import calendar
 from datetime import date
 
 from django.db import models
 from django.db.models.functions import Length
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from unidecode import unidecode
+
+
+def default_close_date() -> date:
+    """Return the date one calendar month from today."""
+    today = timezone.localdate()
+    month = today.month + 1
+    year = today.year
+    if month > 12:
+        month = 1
+        year += 1
+    day = min(today.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
 
 
 class Section(models.Model):
@@ -120,6 +134,10 @@ class Question(models.Model):
         upload_to="questions/",
         blank=True,
         verbose_name="Изображение",
+    )
+    close_at = models.DateField(
+        default=default_close_date,
+        verbose_name="Дата закрытия",
     )
     created_at = models.DateField(
         default=date.today,

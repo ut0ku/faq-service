@@ -3,15 +3,32 @@
 from io import BytesIO
 import random
 import tempfile
+from datetime import date, timedelta
+from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
-from django.urls import reverse
+from django.urls import resolve, reverse
+from django.views.generic import (
+    CreateView,
+    DetailView,
+    ListView,
+    TemplateView,
+    UpdateView,
+)
+from django.utils import timezone
 from PIL import Image
 
-from faq_web.models import Answer, Question, Section, User
+from faq_web.models import (
+    Answer,
+    Question,
+    Section,
+    User,
+    default_close_date,
+)
+from faq_service.utils import DataMixin
 from storage import load_data
 
 
@@ -72,8 +89,23 @@ class FaqPagesTests(TestCase):
         response = self.client.get("/")
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["title"], "Главная")
         self.assertContains(response, "Сервис вопросов и ответов")
         self.assertContains(response, "Перейти к вопросам")
+
+    def test_main_pages_use_class_based_views_and_data_mixin(self):
+        view_types = (
+            ("/", TemplateView),
+            ("/faq/", ListView),
+            ("/faq/new/", CreateView),
+            ("/faq/questions/", DetailView),
+            ("/faq/questions/edit/", UpdateView),
+        )
+        for path, view_type in view_types:
+            with self.subTest(path=path):
+                view_class = resolve(path).func.view_class
+                self.assertTrue(issubclass(view_class, view_type))
+                self.assertTrue(issubclass(view_class, DataMixin))
 
     def test_question_list_links_to_dynamic_detail_pages(self):
         response = self.client.get("/faq/")
@@ -98,6 +130,41 @@ class FaqPagesTests(TestCase):
             self.client.get(question.get_absolute_url()).status_code,
             200,
         )
+
+    @patch(
+        "faq_web.models.timezone.localdate",
+        return_value=date(2026, 1, 31),
+    )
+    def test_default_question_close_date_is_one_calendar_month_later(
+        self,
+        _mock_localdate,
+    ):
+        self.assertEqual(default_close_date(), date(2026, 2, 28))
+
+    def test_create_question_form_prefills_default_close_date(self):
+        response = self.client.get("/faq/new/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.context["form"]["close_at"].value(),
+            default_close_date(),
+        )
+
+    def test_expired_open_questions_close_on_the_next_faq_request(self):
+        expired_question = Question.objects.get(pk=2)
+        expired_question.close_at = timezone.localdate() - timedelta(days=1)
+        expired_question.save(update_fields=["close_at"])
+        closing_today_question = Question.objects.get(pk=4)
+        closing_today_question.close_at = timezone.localdate()
+        closing_today_question.save(update_fields=["close_at"])
+
+        response = self.client.get("/faq/")
+
+        self.assertEqual(response.status_code, 200)
+        expired_question.refresh_from_db()
+        closing_today_question.refresh_from_db()
+        self.assertEqual(expired_question.status, Question.Status.CLOSED)
+        self.assertEqual(closing_today_question.status, Question.Status.OPEN)
 
     def test_question_list_can_filter_by_creation_date(self):
         response = self.client.get("/faq/", {"date": "2026-10-01"})
@@ -270,26 +337,28 @@ class FaqPagesTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(Question.objects.filter(pk=question.pk).exists())
 
-    def test_staff_can_edit_question_without_changing_author_or_status(self):
+    def test_any_visitor_can_edit_question_and_status_without_changing_author(
+        self,
+    ):
         question = Question.objects.get(pk=2)
         original_author = question.author
-        staff_user = get_user_model().objects.create_user(
-            username="faq_staff",
-            password="test-password",
-            is_staff=True,
-        )
-        self.client.force_login(staff_user)
+        detail_response = self.client.get(question.get_absolute_url())
+        self.assertContains(detail_response, "Редактировать вопрос")
+        self.assertNotContains(detail_response, "Закрыть вопрос")
 
         response = self.client.get(reverse("faq:edit", args=[question.slug]))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, question.title)
+        self.assertContains(response, 'name="status"')
         response = self.client.post(
             reverse("faq:edit", args=[question.slug]),
             {
                 "section": question.section.name,
                 "title": "Изменённый заголовок",
                 "text": "Изменённый текст вопроса",
+                "close_at": question.close_at.isoformat(),
+                "status": Question.Status.CLOSED,
             },
         )
 
@@ -298,19 +367,48 @@ class FaqPagesTests(TestCase):
         self.assertEqual(question.title, "Изменённый заголовок")
         self.assertEqual(question.text, "Изменённый текст вопроса")
         self.assertEqual(question.author, original_author)
+        self.assertEqual(question.status, Question.Status.CLOSED)
+
+        response = self.client.post(
+            reverse("faq:edit", args=[question.slug]),
+            {
+                "section": question.section.name,
+                "title": question.title,
+                "text": question.text,
+                "close_at": question.close_at.isoformat(),
+                "status": Question.Status.OPEN,
+            },
+        )
+        self.assertRedirects(response, question.get_absolute_url())
+        question.refresh_from_db()
         self.assertEqual(question.status, Question.Status.OPEN)
 
-    def test_non_staff_cannot_edit_or_close_questions(self):
+    def test_invalid_question_status_is_rejected(self):
         question = Question.objects.get(pk=2)
 
-        edit_response = self.client.get(
-            reverse("faq:edit", args=[question.slug])
+        response = self.client.post(
+            reverse("faq:edit", args=[question.slug]),
+            {
+                "section": question.section.name,
+                "title": question.title,
+                "text": question.text,
+                "close_at": question.close_at.isoformat(),
+                "status": "invalid",
+            },
         )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("status", response.context["form"].errors)
+        question.refresh_from_db()
+        self.assertEqual(question.status, Question.Status.OPEN)
+
+    def test_non_staff_cannot_close_questions(self):
+        question = Question.objects.get(pk=2)
+
         close_response = self.client.post(
             reverse("faq:close", args=[question.slug])
         )
 
-        self.assertEqual(edit_response.status_code, 302)
         self.assertEqual(close_response.status_code, 302)
         question.refresh_from_db()
         self.assertEqual(question.status, Question.Status.OPEN)
@@ -425,6 +523,7 @@ class FaqPagesTests(TestCase):
                 "section": "Python",
                 "title": "Новый вопрос",
                 "text": "Текст нового вопроса",
+                "close_at": default_close_date().isoformat(),
             },
         )
 
@@ -458,6 +557,7 @@ class FaqPagesTests(TestCase):
                         "title": "Вопрос с изображением",
                         "text": "Текст вопроса с изображением",
                         "image": image,
+                        "close_at": default_close_date().isoformat(),
                     },
                 )
 
@@ -534,6 +634,38 @@ class FaqPagesTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_invalid_or_past_question_close_date_is_rejected(self):
+        form_data = {
+            "author": "alex",
+            "section": "Python",
+            "title": "Вопрос со сроком",
+            "text": "Текст вопроса",
+        }
+        invalid_date_response = self.client.post(
+            "/faq/new/",
+            {**form_data, "close_at": "not-a-date"},
+        )
+        self.assertEqual(invalid_date_response.status_code, 400)
+        self.assertIn(
+            "close_at",
+            invalid_date_response.context["form"].errors,
+        )
+
+        past_date_response = self.client.post(
+            "/faq/new/",
+            {
+                **form_data,
+                "close_at": (
+                    timezone.localdate() - timedelta(days=1)
+                ).isoformat(),
+            },
+        )
+        self.assertEqual(past_date_response.status_code, 400)
+        self.assertIn(
+            "close_at",
+            past_date_response.context["form"].errors,
+        )
 
     def test_invalid_question_is_not_saved(self):
         response = self.client.post(

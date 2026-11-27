@@ -1,7 +1,5 @@
 {% extends "base.html" %}
 
-{% block title %}{{ question.title }} — FAQ Service{% endblock %}
-
 {% block content %}
 <p>
     <a href="{% url 'faq:list' %}">&larr; Все вопросы</a>
@@ -18,6 +16,10 @@
             Автор: {{ question.author.name }} ·
             {{ question.created_at|date:"d.m.Y" }}
         </p>
+        <p class="text-body-secondary">
+            Автоматическое закрытие:
+            {{ question.close_at|date:"d.m.Y" }}
+        </p>
         <p class="question-text">{{ question.text }}</p>
         {% if question.image %}
             <img
@@ -26,11 +28,11 @@
                 alt="Изображение к вопросу: {{ question.title }}"
             >
         {% endif %}
+        <a
+            class="btn btn-outline-primary"
+            href="{% url 'faq:edit' question.slug %}"
+        >Редактировать вопрос</a>
         {% if user.is_staff %}
-            <a
-                class="btn btn-outline-primary"
-                href="{% url 'faq:edit' question.slug %}"
-            >Редактировать вопрос</a>
             {% if question.status == "open" %}
                 <form
                     method="post"
