@@ -5,7 +5,6 @@ class DataMixin:
     """Единообразно передавать заголовки и контекст в шаблоны."""
 
     title_page = None
-    paginate_by = 5
     extra_context = {}
 
     def get_context_data(self, **kwargs):

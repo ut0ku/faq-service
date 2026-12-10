@@ -34,13 +34,16 @@ def _questions_with_answers():
     )
 
 
-class QuestionListView(DataMixin, ListView):
+class QuestionListView(DataMixin, ListView): # создание представления списка вопросов
     """Показать вопросы с фильтрами, сортировкой и постраничным выводом."""
 
     model = Question
+    paginate_by = 5
     template_name = "faq_web/question_list.html"
-    context_object_name = "questions"
+    # context_object_name = "question_list"
+    context_object_name = "question_list" # имя под которым список вопросов доступен в шаблоне
     title_page = "Вопросы"
+    # словарь с данными, которые datamixin добавит в контекст шаблона
     extra_context = {
         "page_description": "Вопросы сообщества по тематическим разделам.",
     }

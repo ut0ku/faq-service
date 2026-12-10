@@ -1,29 +1,26 @@
 """Представления главной страницы и ошибки 404."""
 
-from django.conf import settings
 from django.shortcuts import render
 from django.views.generic import TemplateView
 
 from faq_service.utils import DataMixin
-from storage import load_data
+from faq_web.models import Question, Section
 
 
 class HomePageView(DataMixin, TemplateView):
     """Показать главную страницу с краткой информацией о FAQ."""
 
-    template_name = "homepage/index.html"
-    title_page = "Главная"
+    template_name = "homepage/index.html" # faq_web/section_list.html
+    title_page = "Главная" # DataMixin добавит в данные передаваемые шаблону
 
-    def get_context_data(self, **kwargs):
+    def get_context_data(self, **kwargs): # сборка данных для шаблона (кол-во разделов, вопросов, заголовок страницы)
+        # Получение стандартного контекста Django и сохранение его
         context = super().get_context_data(**kwargs)
-        sections, questions = load_data(
-            settings.BASE_DIR / "data" / "faq.json"
-        )
         return self.get_mixin_context(
+            # передача собранного контекста, добавление числа разделов и вопросов и добавление в контекст
             context,
-            section_count=len(sections),
-            question_count=len(questions),
-            questions=questions,
+            section_count=Section.objects.count(),
+            question_count=Question.objects.count(),
         )
 
 

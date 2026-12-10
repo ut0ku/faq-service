@@ -61,9 +61,9 @@
         </a>
     </div>
 </form>
-{% if questions %}
+{% if question_list %}
     <div class="list-group">
-        {% for question in questions %}
+        {% for question in question_list %}
             <a
                 class="list-group-item list-group-item-action"
                 href="{{ question.get_absolute_url }}"

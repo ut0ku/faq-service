@@ -93,6 +93,27 @@ class FaqPagesTests(TestCase):
         self.assertContains(response, "Сервис вопросов и ответов")
         self.assertContains(response, "Перейти к вопросам")
 
+    def test_homepage_summary_uses_database_counts(self):
+        question = Question.objects.get(pk=1)
+        Question.objects.create(
+            section=question.section,
+            author=question.author,
+            title="Вопрос только в базе данных",
+            text="Проверка счётчика главной страницы",
+        )
+        Section.objects.create(name="Новый раздел в базе данных")
+
+        response = self.client.get("/")
+
+        self.assertEqual(
+            response.context["question_count"],
+            Question.objects.count(),
+        )
+        self.assertEqual(
+            response.context["section_count"],
+            Section.objects.count(),
+        )
+
     def test_main_pages_use_class_based_views_and_data_mixin(self):
         view_types = (
             ("/", TemplateView),

@@ -13,13 +13,13 @@ class QuestionFilterForm(forms.Form):
     """Validate question-list filters supplied through GET parameters."""
 
     date = forms.DateField(
-        required=False, # поле не обязательно к заполнению
+        required=False,  # поле не обязательно к заполнению
         label="Дата вопроса",
         error_messages={"invalid": "Укажите корректную дату."},
         widget=forms.DateInput(
             attrs={
                 "type": "date",
-                "class": "form-control", # css-класс для оформления
+                "class": "form-control",  # css-класс для оформления
                 "id": "question-date",
             }
         ),
@@ -31,7 +31,7 @@ class QuestionFilterForm(forms.Form):
         required=False,
         label="Раздел",
         empty_label="Все разделы",
-        to_field_name="name", # вывод имени вместо id раздела
+        to_field_name="name",  # вывод имени вместо id раздела
         widget=forms.Select(
             attrs={"class": "form-select", "id": "question-section"}
         ),
@@ -67,10 +67,10 @@ class QuestionFilterForm(forms.Form):
     )
 
 
-class QuestionContentForm(forms.ModelForm): # связана с моделью question, часть полей и ограничений берется из модели
-    """Валидация редактируемого содержимого, которое используется формами создания и редактирования"""
+class QuestionContentForm(forms.ModelForm):
+    """Валидация данных для создания и редактирования вопроса."""
 
-    section = forms.ModelChoiceField( # обязательное по умолчанию
+    section = forms.ModelChoiceField(  # обязательное по умолчанию
         queryset=Section.objects.none(),
         label="Раздел",
         empty_label="Выберите раздел",
@@ -82,7 +82,7 @@ class QuestionContentForm(forms.ModelForm): # связана с моделью q
 
     class Meta:
         model = Question
-        fields = ("section", "title", "text", "image", "close_at") # image
+        fields = ("section", "title", "text", "image", "close_at")
         labels = {
             "title": "Заголовок",
             "text": "Текст вопроса",
@@ -92,8 +92,8 @@ class QuestionContentForm(forms.ModelForm): # связана с моделью q
         widgets = {
             "title": forms.TextInput(
                 attrs={
-                    "class": "form-control", # css класс (bootstrap) для оформления поля
-                    "id": "question-title", # назначение id
+                    "class": "form-control",
+                    "id": "question-title",  # назначение id
                     # "placeholder": "Введите заголовок",
                 }
             ),
@@ -152,7 +152,7 @@ class QuestionContentForm(forms.ModelForm): # связана с моделью q
 
 
 class QuestionCreateForm(QuestionContentForm):
-    """Валидация и сохранение полей, которые пользователи могут заполнить при создании вопроса"""
+    """Валидация полей, доступных при создании вопроса."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
