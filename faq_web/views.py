@@ -1,11 +1,20 @@
 """Представления сервиса вопросов и ответов."""
 
-from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib.auth.decorators import login_required, permission_required
+from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
 from django.db.models import Count, F, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse_lazy
+from django.utils.decorators import method_decorator
 from django.views.decorators.http import require_POST
-from django.views.generic import CreateView, DetailView, ListView, UpdateView
+from django.views.generic import (
+    CreateView,
+    DetailView,
+    ListView,
+    TemplateView,
+    UpdateView,
+)
 
 from faq_service.utils import DataMixin
 from models import Answer as DomainAnswer
@@ -15,11 +24,14 @@ from models import User as DomainUser
 from questions import create_answer, create_question
 
 from .forms import (
+    AnswerForm,
+    CustomUserCreationForm,
     QuestionCreateForm,
     QuestionFilterForm,
     QuestionUpdateForm,
+    UserProfileForm,
 )
-from .models import Answer, Question, Section, User
+from .models import Answer, Question, Section
 
 
 def _questions_with_answers():
@@ -34,14 +46,13 @@ def _questions_with_answers():
     )
 
 
-class QuestionListView(DataMixin, ListView): # создание представления списка вопросов
+class QuestionListView(DataMixin, ListView):
     """Показать вопросы с фильтрами, сортировкой и постраничным выводом."""
 
     model = Question
     paginate_by = 5
     template_name = "faq_web/question_list.html"
-    # context_object_name = "question_list"
-    context_object_name = "question_list" # имя под которым список вопросов доступен в шаблоне
+    context_object_name = "question_list"
     title_page = "Вопросы"
     # словарь с данными, которые datamixin добавит в контекст шаблона
     extra_context = {
@@ -112,6 +123,7 @@ class QuestionListView(DataMixin, ListView): # создание представ
         return self.get_mixin_context(context)
 
 
+@method_decorator(login_required, name="post")
 class QuestionDetailView(DataMixin, DetailView):
     """Показать вопрос и ответы, а также обработать отправку ответа."""
 
@@ -128,18 +140,16 @@ class QuestionDetailView(DataMixin, DetailView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context.setdefault("answers", list(self.object.answers.all()))
-        context.setdefault("form_data", {})
+        context.setdefault("answer_form", AnswerForm())
         context.setdefault("error", "")
         return self.get_mixin_context(context, title=self.object.title)
 
     def post(self, request, *args, **kwargs):
         self.object = self.get_object()
         answers = list(self.object.answers.all())
-        author_name = request.POST.get("author", "").strip()
-        text = request.POST.get("text", "")
-        if not author_name:
-            error = "Укажите имя автора."
-        else:
+        answer_form = AnswerForm(request.POST)
+        error = ""
+        if answer_form.is_valid():
             domain_question = DomainQuestion(
                 id=self.object.pk,
                 section=self.object.section.name,
@@ -163,17 +173,16 @@ class QuestionDetailView(DataMixin, DetailView):
                     role="user",
                     is_authenticated=True,
                     question_id=self.object.pk,
-                    text=text,
-                    author=author_name,
+                    text=answer_form.cleaned_data["text"],
+                    author=request.user.name,
                 )
             except (LookupError, PermissionError, ValueError) as exception:
                 error = str(exception)
             else:
                 with transaction.atomic():
-                    author, _ = User.objects.get_or_create(name=author_name)
                     Answer.objects.create(
                         question=self.object,
-                        author=author,
+                        author=request.user,
                         text=domain_answer.text,
                         created_at=domain_answer.created_at,
                     )
@@ -181,13 +190,13 @@ class QuestionDetailView(DataMixin, DetailView):
 
         context = self.get_context_data(
             answers=answers,
-            form_data=request.POST,
+            answer_form=answer_form,
             error=error,
         )
         return self.render_to_response(context, status=400)
 
 
-class QuestionCreateView(DataMixin, CreateView):
+class QuestionCreateView(LoginRequiredMixin, DataMixin, CreateView):
     """Создать вопрос после проверки предметных правил FAQ."""
 
     model = Question
@@ -197,7 +206,7 @@ class QuestionCreateView(DataMixin, CreateView):
     title_page = "Задать вопрос"
 
     def form_valid(self, form):
-        author_name = form.cleaned_data["author"]
+        author = self.request.user
         selected_section = form.cleaned_data["section"]
         domain_section = DomainSection(
             selected_section.name,
@@ -208,17 +217,16 @@ class QuestionCreateView(DataMixin, CreateView):
                 [],
                 domain_section,
                 role="user",
-                is_authenticated=True,
+                is_authenticated=self.request.user.is_authenticated,
                 title=form.cleaned_data["title"],
                 text=form.cleaned_data["text"],
-                author=author_name,
+                author=author.name,
             )
         except (PermissionError, ValueError) as exception:
             form.add_error(None, str(exception))
             return self.form_invalid(form)
 
         with transaction.atomic():
-            author, _ = User.objects.get_or_create(name=author_name)
             form.instance.author = author
             form.instance.created_at = domain_question.created_at
             form.instance.status = domain_question.status
@@ -230,7 +238,7 @@ class QuestionCreateView(DataMixin, CreateView):
         return response
 
 
-class QuestionUpdateView(DataMixin, UpdateView):
+class QuestionUpdateView(LoginRequiredMixin, DataMixin, UpdateView):
     """Редактировать вопрос, не изменяя его автора."""
 
     model = Question
@@ -242,7 +250,9 @@ class QuestionUpdateView(DataMixin, UpdateView):
     title_page = "Редактировать вопрос"
 
     def get_queryset(self):
-        return Question.objects.select_related("section", "author")
+        return Question.objects.select_related("section", "author").filter(
+            author=self.request.user
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -280,10 +290,11 @@ def section_list(request):
     )
 
 
-@staff_member_required
+@login_required
 @require_POST
+@permission_required("faq_web.close_question", raise_exception=True)
 def question_close(request, slug: str):
-    """Close an open question through a staff-only POST action."""
+    """Close an open question when the user has moderation permission."""
     question = get_object_or_404(
         Question.objects.open(),
         slug=slug,
@@ -315,3 +326,28 @@ def statistics(request):
         "faq_web/statistics.html",
         {"sections": sections, "totals": totals},
     )
+
+
+class RegisterView(CreateView):
+    """Регистрация пользователя."""
+
+    form_class = CustomUserCreationForm
+    template_name = "registration/register.html"
+    success_url = reverse_lazy("users:register_done")
+
+
+class RegisterDoneView(TemplateView):
+    """Подтверждение успешной регистрации."""
+
+    template_name = "registration/register_done.html"
+
+
+class ProfileUpdateView(LoginRequiredMixin, UpdateView):
+    """Редактирование профиля только текущего пользователя."""
+
+    form_class = UserProfileForm
+    template_name = "registration/profile.html"
+    success_url = reverse_lazy("users:profile")
+
+    def get_object(self, queryset=None):
+        return self.request.user

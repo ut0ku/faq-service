@@ -1,6 +1,7 @@
 """Регистрация моделей FAQ в административной панели."""
 
 from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
 from .models import Answer, Question, Section, User
 
@@ -13,9 +14,17 @@ class SectionAdmin(admin.ModelAdmin):
 
 
 @admin.register(User)
-class UserAdmin(admin.ModelAdmin):
-    list_display = ("name",)
-    search_fields = ("name",)
+class UserAdmin(DjangoUserAdmin):
+    list_display = ("username", "name", "email", "is_staff", "is_active")
+    list_display_links = ("username", "name")
+    search_fields = ("username", "name", "email")
+    ordering = ("username",)
+    fieldsets = DjangoUserAdmin.fieldsets + (
+        ("Профиль", {"fields": ("name",)}),
+    )
+    add_fieldsets = DjangoUserAdmin.add_fieldsets + (
+        ("Профиль", {"fields": ("name", "email")}),
+    )
 
 
 class AnswerInline(admin.TabularInline):

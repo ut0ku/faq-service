@@ -8,6 +8,7 @@ from django.urls import include, path
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("", include("homepage.urls")),
+    path("users/", include("faq_web.auth_urls")),
     # подключение приложения faq_web
     path("faq/", include("faq_web.urls")),
 ]

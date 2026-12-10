@@ -28,11 +28,13 @@
                 alt="Изображение к вопросу: {{ question.title }}"
             >
         {% endif %}
-        <a
-            class="btn btn-outline-primary"
-            href="{% url 'faq:edit' question.slug %}"
-        >Редактировать вопрос</a>
-        {% if user.is_staff %}
+        {% if user.is_authenticated and user == question.author %}
+            <a
+                class="btn btn-outline-primary"
+                href="{% url 'faq:edit' question.slug %}"
+            >Редактировать вопрос</a>
+        {% endif %}
+        {% if perms.faq_web.close_question %}
             {% if question.status == "open" %}
                 <form
                     method="post"
@@ -73,35 +75,34 @@
 {% if question.status == "open" %}
     <section class="mt-4">
         <h2 class="h4">Добавить ответ</h2>
-        <form method="post" class="card card-body">
-            {% csrf_token %}
-            <div class="mb-3">
-                <label class="form-label" for="answer-author">Ваше имя</label>
-                <input
-                    class="form-control"
-                    id="answer-author"
-                    name="author"
-                    maxlength="80"
-                    value="{{ form_data.author }}"
-                    required
-                >
-            </div>
-            <div class="mb-3">
-                <label class="form-label" for="answer-text">Ответ</label>
-                <textarea
-                    class="form-control"
-                    id="answer-text"
-                    name="text"
-                    rows="4"
-                    required
-                >{{ form_data.text }}</textarea>
-            </div>
-            <div>
-                <button class="btn btn-primary" type="submit">
-                    Опубликовать ответ
-                </button>
-            </div>
-        </form>
+        {% if user.is_authenticated %}
+            <form method="post" class="card card-body">
+                {% csrf_token %}
+                {% for error in answer_form.text.errors %}
+                    <div class="text-danger" role="alert">{{ error }}</div>
+                {% endfor %}
+                {% for error in answer_form.non_field_errors %}
+                    <div class="alert alert-danger" role="alert">{{ error }}</div>
+                {% endfor %}
+                <div class="mb-3">
+                    <label class="form-label" for="{{ answer_form.text.id_for_label }}">
+                        {{ answer_form.text.label }}
+                    </label>
+                    {{ answer_form.text }}
+                </div>
+                <div>
+                    <button class="btn btn-primary" type="submit">
+                        Опубликовать ответ
+                    </button>
+                </div>
+            </form>
+        {% else %}
+            <p>
+                <a href="{% url 'users:login' %}?next={{ request.path }}">
+                    Войдите, чтобы ответить на вопрос.
+                </a>
+            </p>
+        {% endif %}
     </section>
 {% endif %}
 {% endblock %}

@@ -3,11 +3,19 @@
 {% block content %}
 <h1 class="mb-4">Вопросы и ответы</h1>
 <p class="text-body-secondary">{{ page_description }}</p>
-<p class="mb-4">
-    <a class="btn btn-primary" href="{% url 'faq:create' %}">
-        Задать вопрос
-    </a>
-</p>
+{% if user.is_authenticated %}
+    <p class="mb-4">
+        <a class="btn btn-primary" href="{% url 'faq:create' %}">
+            Задать вопрос
+        </a>
+    </p>
+{% else %}
+    <p class="mb-4">
+        <a href="{% url 'users:login' %}?next={% url 'faq:create' %}">
+            Войдите, чтобы задать вопрос.
+        </a>
+    </p>
+{% endif %}
 <form method="get" class="row g-2 align-items-end mb-4">
     <div class="col-auto">
         <label class="form-label" for="{{ filter_form.date.id_for_label }}">

@@ -1,10 +1,11 @@
 """Django forms for filtering questions and creating FAQ entries."""
 
 from django import forms
+from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Question, Section
+from .models import Question, Section, User
 
 MAX_QUESTION_IMAGE_SIZE = 5 * 1024 * 1024
 
@@ -154,35 +155,63 @@ class QuestionContentForm(forms.ModelForm):
 class QuestionCreateForm(QuestionContentForm):
     """Валидация полей, доступных при создании вопроса."""
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        # добавление поля автора в форму создания вопроса
-        self.fields["author"] = forms.CharField(
-            required=True,
-            label="Ваше имя",
-            max_length=80,
-            widget=forms.TextInput(
-                attrs={
-                    "class": "form-control",
-                    "id": "question-author",
-                }
-            ),
-        )
-        self.order_fields(("author", "section", "title", "text"))
-
 
 class QuestionUpdateForm(QuestionContentForm):
-    """Edit question content and status without changing its author."""
+    """Редактирование содержимого вопроса без смены автора и статуса."""
 
-    class Meta(QuestionContentForm.Meta):
-        fields = QuestionContentForm.Meta.fields + ("status",)
+
+class AnswerForm(forms.Form):
+    """Проверка текста ответа."""
+
+    text = forms.CharField(
+        label="Ответ",
+        widget=forms.Textarea(
+            attrs={"class": "form-control", "id": "answer-text", "rows": 4}
+        ),
+    )
+
+
+class LoginForm(AuthenticationForm):
+    """Форма входа с русскими подписями и стилями полей."""
+
+    username = forms.CharField(
+        label="Логин",
+        widget=forms.TextInput(attrs={"class": "form-control"}),
+    )
+    password = forms.CharField(
+        label="Пароль",
+        strip=False,
+        widget=forms.PasswordInput(attrs={"class": "form-control"}),
+    )
+
+
+class CustomUserCreationForm(UserCreationForm):
+    """Форма регистрации с отображаемым именем и адресом почты."""
+
+    email = forms.EmailField(required=True, label="Электронная почта")
+
+    class Meta:
+        model = User
+        fields = ("username", "name", "email")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["username"].label = "Логин"
+        self.fields["name"].label = "Имя для отображения"
+        self.order_fields(
+            ("username", "name", "email", "password1", "password2")
+        )
+        for field in self.fields.values():
+            field.widget.attrs["class"] = "form-control"
+
+
+class UserProfileForm(forms.ModelForm):
+    """Изменение только имени для отображения и адреса почты."""
+
+    class Meta:
+        model = User
+        fields = ("name", "email")
         labels = {
-            **QuestionContentForm.Meta.labels,
-            "status": "Статус вопроса",
-        }
-        widgets = {
-            **QuestionContentForm.Meta.widgets,
-            "status": forms.Select(
-                attrs={"class": "form-select", "id": "question-status"}
-            ),
+            "name": "Имя для отображения",
+            "email": "Электронная почта",
         }

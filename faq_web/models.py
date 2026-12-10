@@ -3,6 +3,7 @@
 import calendar
 from datetime import date
 
+from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models.functions import Length
 from django.urls import reverse
@@ -54,8 +55,8 @@ class Section(models.Model):
         return self.name
 
 
-class User(models.Model):
-    """Автор вопроса или ответа."""
+class User(AbstractUser):
+    """Учётная запись и автор вопроса или ответа."""
 
     name = models.CharField(
         max_length=80,
@@ -64,6 +65,8 @@ class User(models.Model):
         blank=False,
         verbose_name="Имя",
     )
+
+    REQUIRED_FIELDS = ["email", "name"]
 
     class Meta:
         ordering = ["name"]
@@ -158,6 +161,9 @@ class Question(models.Model):
         ordering = ["-created_at", "-pk"]
         verbose_name = "Вопрос"
         verbose_name_plural = "Вопросы"
+        permissions = [
+            ("close_question", "Может закрывать вопросы"),
+        ]
 
     def __str__(self) -> str:
         return self.title

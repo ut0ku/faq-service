@@ -5,5 +5,26 @@
     </a>
     <a class="nav-link" href="{% url 'faq:sections' %}">Разделы</a>
     <a class="nav-link" href="{% url 'faq:statistics' %}">Статистика</a>
-    <!-- <a class="nav-link" href="{% url 'faq:create' %}">Задать вопрос</a> -->
+    {% if user.is_authenticated %}
+        <a class="nav-link" href="{% url 'faq:create' %}">Задать вопрос</a>
+        <a class="nav-link" href="{% url 'users:profile' %}">Мой профиль</a>
+        <a class="nav-link" href="{% url 'users:password_change' %}">
+            Сменить пароль
+        </a>
+        <span class="navbar-text me-2">{{ user.name }}</span>
+        {% if perms.faq_web.close_question %}
+            <span class="badge text-bg-warning me-2">Модератор</span>
+        {% endif %}
+        <form method="post" action="{% url 'users:logout' %}">
+            {% csrf_token %}
+            <button class="btn btn-outline-light btn-sm" type="submit">
+                Выйти
+            </button>
+        </form>
+    {% else %}
+        <a class="nav-link" href="{% url 'users:login' %}">Войти</a>
+        <a class="nav-link" href="{% url 'users:register' %}">
+            Регистрация
+        </a>
+    {% endif %}
 </nav>

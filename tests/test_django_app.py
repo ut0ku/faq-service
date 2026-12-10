@@ -1,13 +1,20 @@
 """Проверки страниц Django-приложения FAQ."""
 
 from io import BytesIO
+from email import message_from_bytes
+from email.header import decode_header, make_header
+from pathlib import Path
 import random
+import re
 import tempfile
 from datetime import date, timedelta
 from unittest.mock import patch
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.contrib.auth import authenticate
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import resolve, reverse
@@ -57,7 +64,11 @@ class FaqPagesTests(TestCase):
             for answer in question.answers
         )
         users = {
-            name: User.objects.create(name=name)
+            name: User.objects.create_user(
+                username=name,
+                name=name,
+                password="test-password",
+            )
             for name in user_names
         }
         for question in questions:
@@ -92,6 +103,164 @@ class FaqPagesTests(TestCase):
         self.assertEqual(response.context["title"], "Главная")
         self.assertContains(response, "Сервис вопросов и ответов")
         self.assertContains(response, "Перейти к вопросам")
+
+    def test_authentication_pages_and_login_required_views(self):
+        login_response = self.client.get(reverse("users:login"))
+        self.assertEqual(login_response.status_code, 200)
+        self.assertEqual(
+            self.client.get(reverse("users:register")).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(reverse("users:password_reset")).status_code,
+            200,
+        )
+        for url in (
+            reverse("users:profile"),
+            reverse("users:password_change"),
+            reverse("faq:create"),
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn(reverse("users:login"), response.url)
+
+    def test_registration_login_and_post_logout(self):
+        response = self.client.post(
+            reverse("users:register"),
+            {
+                "username": "new_faq_user",
+                "name": "Новый участник",
+                "email": "new-faq-user@example.com",
+                "password1": "Strong-test-password-903!",
+                "password2": "Strong-test-password-903!",
+            },
+        )
+
+        self.assertRedirects(response, reverse("users:register_done"))
+        user = get_user_model().objects.get(username="new_faq_user")
+        self.assertTrue(user.check_password("Strong-test-password-903!"))
+        self.assertTrue(user.is_active)
+
+        response = self.client.post(
+            reverse("users:login"),
+            {
+                "username": "new_faq_user",
+                "password": "Strong-test-password-903!",
+            },
+        )
+        self.assertRedirects(response, reverse("homepage:index"))
+        self.assertTrue(authenticate(
+            username="new_faq_user",
+            password="Strong-test-password-903!",
+        ))
+        self.assertContains(self.client.get("/"), "Новый участник")
+
+        response = self.client.post(reverse("users:logout"))
+        self.assertRedirects(response, reverse("homepage:index"))
+        self.assertNotContains(self.client.get("/"), "Новый участник")
+
+    def test_profile_only_updates_display_name_and_email(self):
+        user = User.objects.get(username="ivan_petrov")
+        self.client.force_login(user)
+
+        response = self.client.get(reverse("users:profile"))
+        self.assertContains(response, 'id="profile-username"')
+        self.assertContains(response, 'value="ivan_petrov"')
+        self.assertNotIn("username", response.context["form"].fields)
+
+        response = self.client.post(
+            reverse("users:profile"),
+            {
+                "username": "changed_login",
+                "name": "Новое имя",
+                "email": "updated@example.com",
+            },
+        )
+        self.assertRedirects(response, reverse("users:profile"))
+        user.refresh_from_db()
+        self.assertEqual(user.username, "ivan_petrov")
+        self.assertEqual(user.name, "Новое имя")
+        self.assertEqual(user.email, "updated@example.com")
+
+    def test_password_change_requires_login_and_updates_password(self):
+        user = User.objects.get(username="ivan_petrov")
+        response = self.client.get(reverse("users:password_change"))
+        self.assertEqual(response.status_code, 302)
+
+        self.client.force_login(user)
+        response = self.client.post(
+            reverse("users:password_change"),
+            {
+                "old_password": "test-password",
+                "new_password1": "Changed-test-password-904!",
+                "new_password2": "Changed-test-password-904!",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("users:password_change_done"),
+        )
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("Changed-test-password-904!"))
+
+    def test_password_reset_email_uses_file_backend(self):
+        user = User.objects.get(username="ivan_petrov")
+        user.email = "ivan@example.com"
+        user.save(update_fields=["email"])
+        self.assertTrue(user.is_active)
+        self.assertTrue(user.has_usable_password())
+
+        with tempfile.TemporaryDirectory() as email_dir:
+            with override_settings(
+                EMAIL_BACKEND=(
+                    "django.core.mail.backends.filebased.EmailBackend"
+                ),
+                EMAIL_FILE_PATH=email_dir,
+            ):
+                response = self.client.post(
+                    reverse("users:password_reset"),
+                    {"email": user.email},
+                )
+                self.assertRedirects(
+                    response,
+                    reverse("users:password_reset_done"),
+                )
+                email_files = list(Path(email_dir).iterdir())
+                email_message = message_from_bytes(
+                    email_files[0].read_bytes()
+                )
+
+        self.assertEqual(len(email_files), 1)
+        subject = str(
+            make_header(decode_header(email_message["Subject"]))
+        )
+        self.assertEqual(subject, "Восстановление пароля FAQ Service")
+        email_body = email_message.get_payload(decode=True).decode("utf-8")
+        self.assertIn("сброс пароля", email_body)
+        reset_url = re.search(
+            r"http://\S+/users/password-reset/\S+",
+            email_body,
+        )
+        self.assertIsNotNone(reset_url)
+        reset_path = urlparse(reset_url.group()).path
+        response = self.client.get(reset_path, follow=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["validlink"])
+        reset_path = response.request["PATH_INFO"]
+        response = self.client.post(
+            reset_path,
+            {
+                "new_password1": "Reset-test-password-905!",
+                "new_password2": "Reset-test-password-905!",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse("users:password_reset_complete"),
+        )
+        user.refresh_from_db()
+        self.assertTrue(user.check_password("Reset-test-password-905!"))
 
     def test_homepage_summary_uses_database_counts(self):
         question = Question.objects.get(pk=1)
@@ -163,6 +332,7 @@ class FaqPagesTests(TestCase):
         self.assertEqual(default_close_date(), date(2026, 2, 28))
 
     def test_create_question_form_prefills_default_close_date(self):
+        self.client.force_login(User.objects.get(username="ivan_petrov"))
         response = self.client.get("/faq/new/")
 
         self.assertEqual(response.status_code, 200)
@@ -212,7 +382,13 @@ class FaqPagesTests(TestCase):
     def test_question_list_sorts_and_handles_invalid_parameters(self):
         response = self.client.get("/faq/", {"sort": "title"})
 
-        self.assertEqual(response.context["questions"][0].pk, 3)
+        self.assertEqual(response.context["question_list"][0].pk, 3)
+        author_sorted = self.client.get("/faq/", {"sort": "author"})
+        author_names = [
+            question.author.name
+            for question in author_sorted.context["question_list"]
+        ]
+        self.assertEqual(author_names, sorted(author_names))
         invalid_sort = self.client.get("/faq/", {"sort": "not-a-field"})
         self.assertEqual(invalid_sort.context["sort"], "date")
         self.assertIn("sort", invalid_sort.context["filter_form"].errors)
@@ -299,6 +475,25 @@ class FaqPagesTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "В этом разделе пока нет вопросов.")
 
+    def test_sections_and_statistics_are_public_for_guest_and_user(self):
+        authenticated_client = Client()
+        authenticated_client.force_login(
+            User.objects.get(username="ivan_petrov")
+        )
+        public_urls = (
+            reverse("faq:sections"),
+            reverse("faq:statistics"),
+        )
+
+        for url in public_urls:
+            with self.subTest(url=url, visitor="guest"):
+                self.assertEqual(Client().get(url).status_code, 200)
+            with self.subTest(url=url, visitor="authenticated"):
+                self.assertEqual(
+                    authenticated_client.get(url).status_code,
+                    200,
+                )
+
     def test_models_expose_related_objects_and_reverse_relations(self):
         question = Question.objects.select_related(
             "section",
@@ -332,6 +527,7 @@ class FaqPagesTests(TestCase):
     def test_admin_can_update_and_delete_questions(self):
         admin_user = get_user_model().objects.create_superuser(
             username="faq_admin",
+            name="FAQ Administrator",
             email="admin@example.com",
             password="test-password",
         )
@@ -358,11 +554,10 @@ class FaqPagesTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertFalse(Question.objects.filter(pk=question.pk).exists())
 
-    def test_any_visitor_can_edit_question_and_status_without_changing_author(
-        self,
-    ):
+    def test_question_author_can_edit_content_but_not_status(self):
         question = Question.objects.get(pk=2)
         original_author = question.author
+        self.client.force_login(original_author)
         detail_response = self.client.get(question.get_absolute_url())
         self.assertContains(detail_response, "Редактировать вопрос")
         self.assertNotContains(detail_response, "Закрыть вопрос")
@@ -371,7 +566,7 @@ class FaqPagesTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, question.title)
-        self.assertContains(response, 'name="status"')
+        self.assertNotContains(response, 'name="status"')
         response = self.client.post(
             reverse("faq:edit", args=[question.slug]),
             {
@@ -388,49 +583,81 @@ class FaqPagesTests(TestCase):
         self.assertEqual(question.title, "Изменённый заголовок")
         self.assertEqual(question.text, "Изменённый текст вопроса")
         self.assertEqual(question.author, original_author)
-        self.assertEqual(question.status, Question.Status.CLOSED)
-
-        response = self.client.post(
-            reverse("faq:edit", args=[question.slug]),
-            {
-                "section": question.section.name,
-                "title": question.title,
-                "text": question.text,
-                "close_at": question.close_at.isoformat(),
-                "status": Question.Status.OPEN,
-            },
-        )
-        self.assertRedirects(response, question.get_absolute_url())
-        question.refresh_from_db()
         self.assertEqual(question.status, Question.Status.OPEN)
 
-    def test_invalid_question_status_is_rejected(self):
+    def test_other_user_cannot_edit_question(self):
         question = Question.objects.get(pk=2)
+        other_user = User.objects.exclude(pk=question.author_id).first()
+        self.client.force_login(other_user)
 
-        response = self.client.post(
-            reverse("faq:edit", args=[question.slug]),
-            {
-                "section": question.section.name,
-                "title": question.title,
-                "text": question.text,
-                "close_at": question.close_at.isoformat(),
-                "status": "invalid",
-            },
+        response = self.client.get(
+            reverse("faq:edit", args=[question.slug])
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("status", response.context["form"].errors)
-        question.refresh_from_db()
-        self.assertEqual(question.status, Question.Status.OPEN)
+        self.assertEqual(response.status_code, 404)
 
-    def test_non_staff_cannot_close_questions(self):
+    def test_two_accounts_can_view_faq_but_only_author_can_edit(self):
         question = Question.objects.get(pk=2)
+        owner = question.author
+        other_user = User.objects.exclude(pk=owner.pk).first()
+        owner_client = Client()
+        other_client = Client()
+        owner_client.force_login(owner)
+        other_client.force_login(other_user)
+        detail_url = question.get_absolute_url()
+        edit_url = reverse("faq:edit", args=[question.slug])
+
+        self.assertEqual(owner_client.get(detail_url).status_code, 200)
+        self.assertEqual(other_client.get(detail_url).status_code, 200)
+        self.assertEqual(owner_client.get(edit_url).status_code, 200)
+        self.assertEqual(other_client.get(edit_url).status_code, 404)
+
+        update_response = other_client.post(
+            edit_url,
+            {
+                "section": question.section.name,
+                "title": "Изменение чужого вопроса",
+                "text": question.text,
+                "close_at": question.close_at.isoformat(),
+            },
+        )
+        self.assertEqual(update_response.status_code, 404)
+        question.refresh_from_db()
+        self.assertNotEqual(question.title, "Изменение чужого вопроса")
+
+    def test_anonymous_user_cannot_create_questions_or_answers(self):
+        question = Question.objects.get(pk=2)
+        answer_count = question.answers.count()
+
+        create_response = self.client.post(
+            reverse("faq:create"),
+            {
+                "section": question.section.name,
+                "title": "Вопрос без входа",
+                "text": "Этот вопрос не должен сохраниться",
+            },
+        )
+        answer_response = self.client.post(
+            question.get_absolute_url(),
+            {"text": "Ответ без входа"},
+        )
+
+        self.assertEqual(create_response.status_code, 302)
+        self.assertEqual(answer_response.status_code, 302)
+        self.assertFalse(
+            Question.objects.filter(title="Вопрос без входа").exists()
+        )
+        self.assertEqual(question.answers.count(), answer_count)
+
+    def test_user_without_close_permission_cannot_close_questions(self):
+        question = Question.objects.get(pk=2)
+        self.client.force_login(question.author)
 
         close_response = self.client.post(
             reverse("faq:close", args=[question.slug])
         )
 
-        self.assertEqual(close_response.status_code, 302)
+        self.assertEqual(close_response.status_code, 403)
         question.refresh_from_db()
         self.assertEqual(question.status, Question.Status.OPEN)
 
@@ -438,9 +665,15 @@ class FaqPagesTests(TestCase):
         question = Question.objects.get(pk=2)
         staff_user = get_user_model().objects.create_user(
             username="faq_csrf_staff",
+            name="CSRF Staff",
             password="test-password",
             is_staff=True,
         )
+        permission = Permission.objects.get(
+            content_type__app_label="faq_web",
+            codename="close_question",
+        )
+        staff_user.user_permissions.add(permission)
         client = Client(enforce_csrf_checks=True)
         client.force_login(staff_user)
 
@@ -465,9 +698,17 @@ class FaqPagesTests(TestCase):
         question = Question.objects.get(pk=2)
         staff_user = get_user_model().objects.create_user(
             username="faq_moderator",
+            name="FAQ Moderator",
             password="test-password",
             is_staff=True,
         )
+        group = Group.objects.create(name="FAQ moderators")
+        permission = Permission.objects.get(
+            content_type__app_label="faq_web",
+            codename="close_question",
+        )
+        group.permissions.add(permission)
+        staff_user.groups.add(group)
         self.client.force_login(staff_user)
 
         get_response = self.client.get(
@@ -492,9 +733,15 @@ class FaqPagesTests(TestCase):
     def test_edit_and_close_return_404_for_missing_question(self):
         staff_user = get_user_model().objects.create_user(
             username="faq_staff_missing",
+            name="Missing Question Moderator",
             password="test-password",
             is_staff=True,
         )
+        permission = Permission.objects.get(
+            content_type__app_label="faq_web",
+            codename="close_question",
+        )
+        staff_user.user_permissions.add(permission)
         self.client.force_login(staff_user)
 
         edit_response = self.client.get(
@@ -537,10 +784,11 @@ class FaqPagesTests(TestCase):
         self.assertContains(response, "Страница не найдена", status_code=404)
 
     def test_user_can_create_question(self):
+        author = User.objects.get(username="ivan_petrov")
+        self.client.force_login(author)
         response = self.client.post(
             "/faq/new/",
             {
-                "author": "  alex  ",
                 "section": "Python",
                 "title": "Новый вопрос",
                 "text": "Текст нового вопроса",
@@ -552,9 +800,10 @@ class FaqPagesTests(TestCase):
         self.assertRegex(response.url, r"^/faq/[a-z0-9-]+/$")
         question_response = self.client.get(response.url)
         self.assertContains(question_response, "Новый вопрос")
-        self.assertContains(question_response, "alex")
+        self.assertContains(question_response, author.name)
         question = Question.objects.get(slug=response.url.split("/")[-2])
         self.assertEqual(question.status, Question.Status.OPEN)
+        self.assertEqual(question.author, author)
 
     def test_user_can_upload_image_with_question(self):
         image_buffer = BytesIO()
@@ -570,10 +819,12 @@ class FaqPagesTests(TestCase):
 
         with tempfile.TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
+                self.client.force_login(
+                    User.objects.get(username="ivan_petrov")
+                )
                 response = self.client.post(
                     "/faq/new/",
                     {
-                        "author": "alex",
                         "section": "Python",
                         "title": "Вопрос с изображением",
                         "text": "Текст вопроса с изображением",
@@ -599,10 +850,10 @@ class FaqPagesTests(TestCase):
             b"not an image",
             content_type="image/png",
         )
+        self.client.force_login(User.objects.get(username="ivan_petrov"))
         invalid_response = self.client.post(
             "/faq/new/",
             {
-                "author": "alex",
                 "section": "Python",
                 "title": "Некорректное изображение",
                 "text": "Текст вопроса",
@@ -629,7 +880,6 @@ class FaqPagesTests(TestCase):
         large_response = self.client.post(
             "/faq/new/",
             {
-                "author": "alex",
                 "section": "Python",
                 "title": "Слишком большое изображение",
                 "text": "Текст вопроса",
@@ -641,6 +891,7 @@ class FaqPagesTests(TestCase):
 
     def test_question_creation_form_requires_csrf_token(self):
         client = Client(enforce_csrf_checks=True)
+        client.force_login(User.objects.get(username="ivan_petrov"))
         response = client.get("/faq/new/")
 
         self.assertEqual(response.status_code, 200)
@@ -648,7 +899,6 @@ class FaqPagesTests(TestCase):
         response = client.post(
             "/faq/new/",
             {
-                "author": "alex",
                 "section": "Python",
                 "title": "Новый вопрос",
                 "text": "Текст нового вопроса",
@@ -657,8 +907,8 @@ class FaqPagesTests(TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_invalid_or_past_question_close_date_is_rejected(self):
+        self.client.force_login(User.objects.get(username="ivan_petrov"))
         form_data = {
-            "author": "alex",
             "section": "Python",
             "title": "Вопрос со сроком",
             "text": "Текст вопроса",
@@ -689,10 +939,10 @@ class FaqPagesTests(TestCase):
         )
 
     def test_invalid_question_is_not_saved(self):
+        self.client.force_login(User.objects.get(username="ivan_petrov"))
         response = self.client.post(
             "/faq/new/",
             {
-                "author": "alex",
                 "section": "Python",
                 "title": "Нет",
                 "text": "Текст",
@@ -713,21 +963,28 @@ class FaqPagesTests(TestCase):
         Question.objects.filter(pk=1).update(status=Question.Status.OPEN)
 
         question = Question.objects.get(pk=1)
+        author = User.objects.get(username="ivan_petrov")
+        self.client.force_login(author)
         response = self.client.post(
             question.get_absolute_url(),
-            {"author": "  alex  ", "text": "Новый ответ"},
+            {"text": "  Новый ответ  "},
         )
 
         self.assertRedirects(response, question.get_absolute_url())
         detail_response = self.client.get(question.get_absolute_url())
         self.assertContains(detail_response, "Новый ответ")
-        self.assertContains(detail_response, "alex")
+        self.assertContains(detail_response, author.name)
+        self.assertEqual(
+            Answer.objects.get(text="Новый ответ").author,
+            author,
+        )
 
     def test_closed_question_rejects_new_answer(self):
         question = Question.objects.get(pk=3)
+        self.client.force_login(User.objects.get(username="ivan_petrov"))
         response = self.client.post(
             question.get_absolute_url(),
-            {"author": "alex", "text": "Ответ к закрытому вопросу"},
+            {"text": "Ответ к закрытому вопросу"},
         )
 
         self.assertEqual(response.status_code, 400)

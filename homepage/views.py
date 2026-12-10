@@ -10,14 +10,12 @@ from faq_web.models import Question, Section
 class HomePageView(DataMixin, TemplateView):
     """Показать главную страницу с краткой информацией о FAQ."""
 
-    template_name = "homepage/index.html" # faq_web/section_list.html
-    title_page = "Главная" # DataMixin добавит в данные передаваемые шаблону
+    template_name = "homepage/index.html"
+    title_page = "Главная"
 
-    def get_context_data(self, **kwargs): # сборка данных для шаблона (кол-во разделов, вопросов, заголовок страницы)
-        # Получение стандартного контекста Django и сохранение его
+    def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         return self.get_mixin_context(
-            # передача собранного контекста, добавление числа разделов и вопросов и добавление в контекст
             context,
             section_count=Section.objects.count(),
             question_count=Question.objects.count(),

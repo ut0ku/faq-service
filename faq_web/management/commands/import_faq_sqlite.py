@@ -5,6 +5,7 @@ from datetime import date
 from pathlib import Path
 
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
@@ -70,7 +71,16 @@ class Command(BaseCommand):
                     ]
                 )
                 User.objects.bulk_create(
-                    [User(pk=row["id"], name=row["name"]) for row in users]
+                    [
+                        User(
+                            pk=row["id"],
+                            name=row["name"],
+                            username=f"legacy_{row['id']}",
+                            password=make_password(None),
+                            is_active=False,
+                        )
+                        for row in users
+                    ]
                 )
                 Question.objects.bulk_create(
                     [

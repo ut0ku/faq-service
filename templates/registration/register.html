@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block title %}Регистрация — FAQ Service{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4">Регистрация</h1>
+<form method="post" class="card card-body">
+    {% csrf_token %}
+    {% for field in form %}
+        <div class="mb-3">
+            <label class="form-label" for="{{ field.id_for_label }}">
+                {{ field.label }}
+            </label>
+            {{ field }}
+            {% if field.help_text %}
+                <div class="form-text">{{ field.help_text }}</div>
+            {% endif %}
+            {% for error in field.errors %}
+                <div class="text-danger" role="alert">{{ error }}</div>
+            {% endfor %}
+        </div>
+    {% endfor %}
+    {% for error in form.non_field_errors %}
+        <div class="alert alert-danger" role="alert">{{ error }}</div>
+    {% endfor %}
+    <button class="btn btn-primary" type="submit">Зарегистрироваться</button>
+</form>
+{% endblock %}
